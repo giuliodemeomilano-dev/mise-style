@@ -68,6 +68,52 @@ function wrapAffiliate(destUrl, subId) {
   return destUrl
 }
 
+// Bots must never touch an affiliate link: thousands of clicks with no sale get a
+// publisher flagged and programmes refuse us. Many products are saved with the
+// affiliate link itself (Awin cread, Tradedoubler, Rakuten, Partnerize), so for a
+// bot we unwrap it and send the plain store page. Giulio, 2026-12-07.
+function unwrapAffiliate(u) {
+  if (!u) return u
+  try {
+    const x = new URL(u)
+    const h = x.hostname.toLowerCase()
+    let dest = null
+    if (/awin1\.com$/.test(h)) dest = x.searchParams.get('ued') || x.searchParams.get('p')
+    else if (/tradedoubler\.com$/.test(h)) dest = x.searchParams.get('url')
+    else if (/linksynergy\.com$/.test(h)) dest = x.searchParams.get('murl') || x.searchParams.get('RD_PARM1')
+    else if (/skimresources\.com$/.test(h)) dest = x.searchParams.get('url')
+    else if (/sovrn\.co$/.test(h)) dest = x.searchParams.get('u')
+    else if (/prf\.hn$/.test(h)) {
+      const m = u.match(/\/destination:(.+)$/)
+      if (m) dest = decodeURIComponent(m[1])
+    } else return u
+    return dest && /^https?:\/\//i.test(dest) ? dest : null
+  } catch (e) {
+    return u
+  }
+}
+
+// A real visitor always arrives here with the mise_h cookie, written by
+// <Attribution /> on every page. No cookie means the request did not come from a
+// browser that loaded a MISE page: we answer with a tiny page that sets the cookie
+// with JavaScript and comes straight back. A person never notices it; a crawler that
+// does not run JavaScript stops there and never reaches the store or the network.
+function humanCheckPage(backUrl, homeUrl) {
+  const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+    '<meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>MISE</title><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;' +
+    'background:#F3EDE7;color:#1A1A1A;font:16px/1.4 Georgia,serif}a{color:#B5452F}</style></head><body>' +
+    '<p id="m">Taking you to the store</p>' +
+    '<noscript><p>Please turn on JavaScript, or go back to <a href="' + homeUrl + '">MISE</a>.</p></noscript>' +
+    '<script>(function(){try{if(navigator.webdriver){document.getElementById("m").textContent="";return}' +
+    'document.cookie="mise_h=1; path=/; max-age=2592000; samesite=lax";' +
+    'location.replace(' + JSON.stringify(backUrl) + ')}catch(e){}})()</script></body></html>'
+  return new Response(html, {
+    status: 200,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' },
+  })
+}
+
 export async function GET(request, { params }) {
   const { id } = await params
   const url = new URL(request.url)
@@ -144,6 +190,13 @@ export async function GET(request, { params }) {
       // the check must never block the redirect
     }
   }
+  // Human check, see humanCheckPage. h=1 marks the way back from that page: if the
+  // cookie is still missing then, the browser blocks cookies and we let it through.
+  const hasHuman = /(?:^|;\s*)mise_h=1/.test(request.headers.get('cookie') || '')
+  if (!botReason && !hasHuman && url.searchParams.get('h') !== '1') {
+    const back = url.pathname + url.search + (url.search ? '&' : '?') + 'h=1'
+    return humanCheckPage(back, url.origin + '/')
+  }
   const isBot = botReason !== null
 
   // Genera un session ID lato server (semplice, basato su IP+UA hash)
@@ -179,7 +232,7 @@ export async function GET(request, { params }) {
   const localized = localizeStoreUrl(product.affiliate_url, country)
   // Bots go straight to the store, never through Awin: invalid clicks on an
   // affiliate link can get the publisher account flagged. Giulio, 2026-10-17.
-  const target = isBot ? localized : wrapAffiliate(localized, subId)
+  const target = isBot ? (unwrapAffiliate(localized) || new URL('/', request.url).toString()) : wrapAffiliate(localized, subId)
 
   return NextResponse.redirect(target, { status: 302 })
 }
