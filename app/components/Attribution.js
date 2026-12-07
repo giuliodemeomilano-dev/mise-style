@@ -7,6 +7,11 @@ import { useEffect } from 'react'
 export default function Attribution() {
   useEffect(() => {
     try {
+      // Proof that a real browser loaded a MISE page; /go/[id] asks for it before
+      // sending anyone through an affiliate link.
+      document.cookie = 'mise_h=1; path=/; max-age=' + 60 * 60 * 24 * 30 + '; samesite=lax'
+    } catch (e) {}
+    try {
       const KEY = 'mise_attr'
       const already = document.cookie
         .split('; ')
